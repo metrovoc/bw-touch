@@ -1,0 +1,66 @@
+#!/bin/sh
+# SSH_ASKPASS-style helper: answers a one-time-code prompt with the current TOTP of the item in BW_ASKPASS_ITEM.
+# Password, passphrase and PIN prompts get no answer, unless they explicitly ask for a one-time password.
+# Only the question after the "(user@host)" prefix is judged, since a host name may contain any word.
+# The code belongs to one host: set BW_ASKPASS_HOST to it. A prompt for any other host, such as a ProxyJump
+# bastion, or one without OpenSSH's "(user@host)" prefix gets no answer, and so does a multiline prompt.
+[ -n "$BW_ASKPASS_HOST" ] || { echo "totp-askpass: set BW_ASKPASS_HOST to the SSH host the code is for" >&2; exit 1; }
+# The "(user@host)" prefix is trustworthy only when OpenSSH 8.5 or later wrote it; older clients pass the
+# server's own prompt text through. So the caller must be such an ssh, and a trusted one: the system's
+# /usr/bin/ssh, or the executable BW_ASKPASS_SSH names or links to (say a Homebrew OpenSSH). Its path comes from
+# lsof, since ps reports only the bare name.
+[ "$(/bin/ps -o comm= -p "$PPID" 2>/dev/null | sed 's|.*/||')" = ssh ] || exit 1
+client=$(/usr/sbin/lsof -a -p "$PPID" -d txt -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1)
+[ -x "$client" ] || exit 1
+trusted=$([ -n "$BW_ASKPASS_SSH" ] && /bin/realpath "$BW_ASKPASS_SSH" 2>/dev/null)
+[ "$client" = /usr/bin/ssh ] || { [ -n "$trusted" ] && [ "$client" = "$trusted" ]; } || exit 1
+version=$("$client" -V 2>&1 | sed -n 's/^OpenSSH_\([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1 \2/p' | head -n 1)
+set -- "$1" $version
+[ $# -eq 3 ] && { [ "$2" -gt 8 ] || { [ "$2" -eq 8 ] && [ "$3" -ge 5 ]; }; } || exit 1
+case "$1" in
+  *"
+"*) exit 1 ;;
+  "("*") "*) ;;
+  *) exit 1 ;;
+esac
+prefix=${1%%) *}
+prefix=${prefix#(}
+question=${1#*) }
+# The prefix is "user@host" and nothing else; the user may contain "@" (alice@example.org), so the host is what
+# follows the last one, and it must be exactly BW_ASKPASS_HOST.
+case "$prefix" in
+  *[\(\)\ ]*|@*|*@) exit 1 ;;
+  *@*) ;;
+  *) exit 1 ;;
+esac
+[ "${prefix##*@}" = "$BW_ASKPASS_HOST" ] || exit 1
+question=$(printf '%s' "$question" | tr '[:upper:]' '[:lower:]')
+# A prompt that still asks for a password, passphrase or PIN once "one-time password" is set aside wants
+# something else as well, so it gets no answer.
+# Judge only the request itself, before a parenthesized method or a "for <account>" label.
+rest=$(printf '%s' "$question" | sed -e 's/ (.*//' -e 's/ for .*//' -e 's/one-time password//g')
+case "$rest" in
+  *password*|*passphrase*|*pin*) exit 1 ;;
+esac
+# Answer only when the whole question is a request for the code itself, such as "Verification code:" or
+# "One-time password (OATH) for `alice':", with at most a named OTP method in parentheses. Anything else, like "Token serial number:", "Enter your postal code:"
+# or "Select a two-factor authentication method:", gets no answer: a code sent there may be shown or logged.
+printf '%s' "$question" | sed 's/[[:space:]]*$//' | grep -Eq \
+  '^(please )?(enter )?(your |the )?(one-time (password|code)|verification code|authentication code|authenticator code|security code|otp|totp|otp code|2fa code|mfa code|token code)( \((oath|totp|otp|time-based|google authenticator|authenticator app)\))?( for [^ :]+)?:?$' \
+  || exit 1
+[ -n "$BW_ASKPASS_ITEM" ] || { echo "totp-askpass: set BW_ASKPASS_ITEM to the item ID" >&2; exit 1; }
+# Answer once per ssh process (the parent): a second challenge in the same attempt would resend a code the server
+# just rejected and spend another of its limited tries. A marker names the process by PID and start time, so a
+# reused PID is a different process; markers of processes that have exited are removed.
+instance() { printf '%s.%s' "$1" "$(/bin/ps -o lstart= -p "$1" 2>/dev/null | tr -cd '0-9A-Za-z')"; }
+state="$HOME/Library/Caches/bw-vault/askpass"
+mkdir -p "$state" && chmod 700 "$HOME/Library/Caches/bw-vault" "$state" || exit 1
+for marker in "$state"/*; do
+  [ -e "$marker" ] || continue
+  name=${marker##*/}
+  [ "$name" = "$(instance "${name%%.*}")" ] || rm -f "$marker"
+done
+self=$(instance "$PPID")
+[ -e "$state/$self" ] && exit 1
+: > "$state/$self" || exit 1
+exec python3 "$(dirname "$0")/bw_vault.py" read --reveal "$BW_ASKPASS_ITEM" totp

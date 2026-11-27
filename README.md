@@ -39,7 +39,7 @@ If your account uses two-step login, log in once with `bw login` first. bw-touch
 
 ## How authorization works
 
-- The first command against a locked vault shows a Touch ID prompt. A prompt left unanswered gives up after 60 seconds.
+- The first command against a locked vault shows a Touch ID prompt. A prompt left unanswered gives up after 60 seconds. A declined, failed or unanswered prompt ends the command with an error starting `Touch ID authorization failed`, in English whatever the system language, so scripts can tell it from other failures.
 - An approval opens the vault until 15 minutes pass without a command. bw-touch then locks it again.
 - An item read by its exact ID during that window (`get item`, `get password`, `get totp` and the other `get <field> <id>` forms) stays readable by that ID for 24 hours without another prompt. Searches and other items need a new approval.
 - `bw-touch lock` locks the vault at once and ends every 24-hour lease.
@@ -69,7 +69,7 @@ security delete-generic-password -s bitwarden.cli-master-password
 
 ## Agent skill
 
-`skills/bitwarden-vault` teaches a coding agent to use the vault through bw-touch. Its helper, `bw_vault.py`, is read-only. It searches with metadata only, lists an item's fields without their values, and delivers a secret either to you on request or straight into one child process as an environment variable or standard input, so the value stays out of the agent's transcript.
+`skills/bitwarden-vault` teaches a coding agent to use the vault through bw-touch. Its helper, `bw_vault.py`, searches with metadata only, lists an item's fields without their values, and delivers a secret either to you on request or straight into one child process as an environment variable or standard input, so the value stays out of the agent's transcript. It can also create items and set values, taking secrets only from standard input or another item and refusing to overwrite a different value unless asked. TOTP codes are computed locally from the stored secret, so they work without Bitwarden Premium (which `bw get totp` requires), and `totp-askpass` answers one-time-code prompts such as SSH keyboard-interactive logins.
 
 Install bw-touch first, then add the skill in one of these ways.
 
@@ -93,6 +93,7 @@ The helper also works on its own:
 python3 skills/bitwarden-vault/scripts/bw_vault.py search "GitHub"
 python3 skills/bitwarden-vault/scripts/bw_vault.py inspect ITEM_ID
 python3 skills/bitwarden-vault/scripts/bw_vault.py run --env GH_TOKEN ITEM_ID login.password -- gh auth status
+python3 skills/bitwarden-vault/scripts/bw_vault.py set ITEM_ID login.totp --clipboard
 ```
 
 ## Development

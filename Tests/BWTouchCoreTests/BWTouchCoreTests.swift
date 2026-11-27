@@ -330,6 +330,16 @@ final class ProcessRunnerTests: XCTestCase {
         XCTAssertEqual(response.stderr, "diagnostic")
     }
 
+    func testProcessRunnerStopsAProcessPastItsTimeLimit() throws {
+        let started = Date()
+        // The child ignores SIGTERM, so stopping it needs the SIGKILL that follows.
+        let response = try runProcess(
+            executablePath: "/bin/sh", arguments: ["-c", "trap '' TERM; while true; do sleep 0.1; done"], timeLimit: 0.5)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 10)
+        XCTAssertEqual(response.status, 1)
+        XCTAssertTrue(response.stderr.contains("ETIMEDOUT"))
+    }
+
     func testProcessRunnerInjectsEnvironmentIntoChildOnly() throws {
         XCTAssertNil(ProcessInfo.processInfo.environment["BW_TOUCH_TEST_VALUE"])
         let response = try runProcess(

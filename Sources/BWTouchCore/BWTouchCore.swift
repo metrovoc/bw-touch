@@ -140,12 +140,16 @@ func trustedApplicationAccess(label: String) throws -> SecAccess {
     return access
 }
 
+/// Every authorization failure starts with this English marker, whatever the system language of the detail,
+/// so clients can tell a declined or unanswered prompt from an ordinary command failure.
+let authorizationFailurePrefix = "Touch ID authorization failed"
+
 func authenticateWithTouchID() throws {
     let context = LAContext()
     context.localizedReason = "Unlock Bitwarden CLI for 15 minutes and keep the items read available for 24 hours"
     var capabilityError: NSError?
     guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &capabilityError) else {
-        throw ToolError.message(capabilityError?.localizedDescription ?? "Touch ID is unavailable")
+        throw ToolError.message("\(authorizationFailurePrefix): \(capabilityError?.localizedDescription ?? "Touch ID is unavailable")")
     }
 
     let semaphore = DispatchSemaphore(value: 0)
@@ -161,10 +165,12 @@ func authenticateWithTouchID() throws {
     // An unanswered prompt would otherwise stall every request queued behind it.
     guard semaphore.wait(timeout: .now() + touchIDTimeout) == .success else {
         context.invalidate()
-        throw ToolError.message("Touch ID prompt timed out")
+        throw ToolError.message("\(authorizationFailurePrefix): the prompt timed out")
     }
     guard authenticated else {
-        throw ToolError.message(authenticationError?.localizedDescription ?? "Touch ID authorization failed")
+        throw ToolError.message(
+            authenticationError.map { "\(authorizationFailurePrefix): \($0.localizedDescription)" } ?? authorizationFailurePrefix
+        )
     }
 }
 
@@ -248,11 +254,16 @@ func readCredential() throws -> Data {
     return data
 }
 
+/// How long a sync may run. The agent serves requests one at a time, so a stalled sync would hold up every
+/// read behind it; callers fall back to the local copy when it times out.
+let syncTimeLimit: TimeInterval = 30
+
 func runProcess(
     executablePath: String = bwPath,
     arguments: [String],
     extraEnvironment: [String: String] = [:],
-    standardInput: Data? = nil
+    standardInput: Data? = nil,
+    timeLimit: TimeInterval? = nil
 ) throws -> Response {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: executablePath)
@@ -261,6 +272,11 @@ func runProcess(
     environment.removeValue(forKey: "BW_SESSION")
     environment.removeValue(forKey: "BW_NOINTERACTION")
     environment.removeValue(forKey: "BW_TOUCH_MASTER")
+    // With BW_CLEANEXIT set, bw reports failures with exit status 0, which would read as success here.
+    environment.removeValue(forKey: "BW_CLEANEXIT")
+    // The agent outlives the shell that started it, so it always uses the default profile rather than one
+    // that happened to be set there.
+    environment.removeValue(forKey: "BITWARDENCLI_APPDATA_DIR")
     for (key, value) in extraEnvironment { environment[key] = value }
     process.environment = environment
 
@@ -295,9 +311,25 @@ func runProcess(
         try? input.fileHandleForWriting.write(contentsOf: Data([0x0a]))
         try? input.fileHandleForWriting.close()
     }
+    let limit = timeLimit ?? (arguments.first == "sync" ? syncTimeLimit : nil)
+    var timedOut = false
+    if let limit {
+        let finished = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            process.waitUntilExit()
+            finished.signal()
+        }
+        if finished.wait(timeout: .now() + limit) == .timedOut {
+            timedOut = true
+            stopPayloadProcess(process)
+        }
+    }
     process.waitUntilExit()
     group.wait()
 
+    if timedOut {
+        return Response(status: 1, stdout: "", stderr: "timed out (ETIMEDOUT) after \(Int(limit ?? 0)) seconds")
+    }
     return Response(
         status: process.terminationStatus,
         stdout: String(data: outputData, encoding: .utf8) ?? "",
@@ -732,6 +764,11 @@ public func runCLI(arguments: [String]) -> Int32 {
         if arguments.isEmpty {
             FileHandle.standardError.write(Data("Usage: bw-touch setup <email> | bw-touch <bw arguments>\n".utf8))
             return 2
+        }
+        // The agent always runs bw with the default profile, so honouring a different one here is impossible.
+        if arguments.first != "lock",
+           let profile = ProcessInfo.processInfo.environment["BITWARDENCLI_APPDATA_DIR"], !profile.isEmpty {
+            throw ToolError.message("unset BITWARDENCLI_APPDATA_DIR: bw-touch works with the default Bitwarden CLI profile")
         }
         guard FileManager.default.isExecutableFile(atPath: bwPath) else {
             throw ToolError.message("Bitwarden CLI (bw) was not found on PATH")

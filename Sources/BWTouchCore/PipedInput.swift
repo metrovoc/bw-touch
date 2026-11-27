@@ -249,7 +249,9 @@ func runPipedItemOperation(
     process.executableURL = URL(fileURLWithPath: executablePath)
     process.arguments = launchArguments
     var environment = inheritedEnvironment
-    for name in ["BW_SESSION", "BW_TOUCH_MASTER", "BW_NOINTERACTION"] { environment.removeValue(forKey: name) }
+    for name in ["BW_SESSION", "BW_TOUCH_MASTER", "BW_NOINTERACTION", "BW_CLEANEXIT", "BITWARDENCLI_APPDATA_DIR"] {
+        environment.removeValue(forKey: name)
+    }
     environment["BW_NOINTERACTION"] = "true"
     process.environment = environment
     process.standardInput = FileHandle(fileDescriptor: descriptors[1], closeOnDealloc: false)

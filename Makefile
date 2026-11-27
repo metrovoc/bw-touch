@@ -10,6 +10,7 @@ build:
 
 test:
 	swift test
+	python3 -I Tests/bw_vault_test.py
 
 install: build
 	install -d "$(PREFIX)/bin"
