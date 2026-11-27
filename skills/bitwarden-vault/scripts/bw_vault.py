@@ -4,15 +4,19 @@
 from __future__ import annotations
 
 import argparse
+import base64
+import hmac
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import sys
+import time
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 
 ITEM_TYPES = {
@@ -354,12 +358,37 @@ def resolve_path(item: dict[str, Any], selector: str) -> Any:
     return current
 
 
-def resolve_value(binary: str, item_id: str, selector: str) -> str:
-    if selector == "totp":
-        payload = run_bw(binary, ["get", "totp", require_item_id(item_id)])
-        return payload.decode("utf-8").rstrip("\r\n")
+def resolve_value_from_item(item: dict[str, Any], selector: str) -> str:
+    value = resolve_path(item, selector)
+    if not is_set(value):
+        raise VaultError(f"selector is empty: {selector}")
+    return str(value)
 
+
+def totp_code(secret: str, now: float | None = None) -> str:
+    """RFC 6238 code from a base32 secret or an otpauth:// URI."""
+    digits, period, algorithm = 6, 30, "sha1"
+    if secret.lower().startswith("otpauth://"):
+        query = parse_qs(urlsplit(secret).query)
+        secret = query.get("secret", [""])[0]
+        digits = int(query.get("digits", [digits])[0])
+        period = int(query.get("period", [period])[0])
+        algorithm = query.get("algorithm", [algorithm])[0].lower()
+    secret = re.sub(r"[\s=-]", "", secret).upper()
+    key = base64.b32decode(secret + "=" * (-len(secret) % 8))
+    counter = int((time.time() if now is None else now) // period)
+    digest = hmac.new(key, struct.pack(">Q", counter), algorithm).digest()
+    offset = digest[-1] & 15
+    value = struct.unpack(">I", digest[offset : offset + 4])[0] & 0x7FFFFFFF
+    return str(value % 10**digits).zfill(digits)
+
+
+def resolve_value(binary: str, item_id: str, selector: str) -> str:
     item = get_item(binary, item_id)
+    if selector == "totp":
+        # Computed locally: `bw get totp` requires a Premium account.
+        return totp_code(resolve_value_from_item(item, "login.totp"))
+
     if selector.startswith("field:"):
         name = selector[len("field:") :]
         matches = [

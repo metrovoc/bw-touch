@@ -28,7 +28,7 @@ The helper needs [`bw-touch`](https://github.com/metrovoc/bw-touch) on `PATH` or
    python3 scripts/bw_vault.py inspect ITEM_ID
    ```
 
-   Common selectors are `notes`, `login.username`, `login.password`, `login.uris[0].uri`, `field:Exact custom field name`, and `totp` for the current one-time code. Any other selector printed by `inspect` with `set: true` is also valid.
+   Common selectors are `notes`, `login.username`, `login.password`, `login.uris[0].uri`, `field:Exact custom field name`, and `totp` for the current one-time code (computed locally from `login.totp`, so it works without Bitwarden Premium). Any other selector printed by `inspect` with `set: true` is also valid.
 
 4. Choose delivery based on intent:
 
